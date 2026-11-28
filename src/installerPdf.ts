@@ -1,13 +1,13 @@
-import { PDFDocument, StandardFonts, rgb, degrees } from 'pdf-lib'
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
 import type { PDFPage, PDFFont } from 'pdf-lib'
-import { dimensionText, installerDrawing, installerPlan, PLAN_COLOURS } from './installerPlan.ts'
-import type { InstallerDrawing } from './installerPlan.ts'
+import { dimensionText, installerPlan, PLAN_COLOURS } from './installerPlan.ts'
 import type { Plan, Settings } from './planner.ts'
 import { pdfBrand } from './pdfBrand.ts'
 import { appendInstallationGuide } from './installationGuidePdf.ts'
 import { installerReferenceSelection, loadInstallerReferenceAssets } from './installerReferences.ts'
 import type { InstallerReferenceAssets } from './installerReferences.ts'
 import { appendSupportPdfPage } from './supportPdf.ts'
+import { drawInstallerSheet } from './installerSheetPdf.ts'
 
 const MM=72/25.4
 const colour=(hex:string)=>rgb(parseInt(hex.slice(1,3),16)/255,parseInt(hex.slice(3,5),16)/255,parseInt(hex.slice(5,7),16)/255)
@@ -26,18 +26,6 @@ function wrap(font:PDFFont,value:string,size:number,width:number){
   for(const word of words){const candidate=line?line+' '+word:word;if(line&&font.widthOfTextAtSize(candidate,size*MM)>width*MM){lines.push(line);line=word}else line=candidate}
   if(line)lines.push(line);return lines
 }
-function drawScene(page:PDFPage,font:PDFFont,d:InstallerDrawing,offsetX:number,offsetY:number){
-  const H=page.getHeight()
-  for(const m of d.marks){
-    if(m.type==='line'){page.drawLine({start:{x:(offsetX+m.a.x)*MM,y:H-(offsetY+m.a.y)*MM},end:{x:(offsetX+m.b.x)*MM,y:H-(offsetY+m.b.y)*MM},thickness:(m.ink.width??.2)*MM,color:colour(m.ink.colour),...(m.ink.dash?{dashArray:[MM,MM]}:{})});continue}
-    if(m.type==='circle'){page.drawCircle({x:(offsetX+m.at.x)*MM,y:H-(offsetY+m.at.y)*MM,size:m.radius*MM,borderWidth:(m.ink.width??.2)*MM,borderColor:colour(m.ink.colour),...(m.fill?{color:colour(m.fill)}:{})});continue}
-    const value=printable(m.text),size=m.size*MM,w=font.widthOfTextAtSize(value,size),theta=-(m.angle??0)*Math.PI/180
-    const cx=(offsetX+m.at.x)*MM,cy=H-(offsetY+m.at.y)*MM,half=m.align==='center'?w/2:0
-    if(m.background){const bx=-half-.5*MM,by=-size*.7;page.drawRectangle({x:cx+Math.cos(theta)*bx-Math.sin(theta)*by,y:cy+Math.sin(theta)*bx+Math.cos(theta)*by,width:w+MM,height:size*1.4,rotate:degrees(-(m.angle??0)),color:rgb(1,1,1)})}
-    page.drawText(value,{x:cx-Math.cos(theta)*half+Math.sin(theta)*size*.35,y:cy-Math.sin(theta)*half-Math.cos(theta)*size*.35,font,size,color:colour(m.colour),rotate:degrees(-(m.angle??0))})
-  }
-}
-
 export async function exportInstallerPdf(plan:Plan,s:Settings,options:{now?:Date;logo?:Uint8Array;references?:InstallerReferenceAssets;includeReferences?:boolean}={}){
   if(!plan.frame.geometryPass)throw new Error('Resolve the support geometry before downloading an installer plan.')
   const model=installerPlan(plan,s),doc=await PDFDocument.create(),font=await doc.embedFont(StandardFonts.Helvetica),bold=await doc.embedFont(StandardFonts.HelveticaBold)
@@ -53,26 +41,9 @@ export async function exportInstallerPdf(plan:Plan,s:Settings,options:{now?:Date
     text(page,font,ref,w-14-font.widthOfTextAtSize(ref,2.7*MM)/MM,16,2.7)
     rule(page,14,36,w-14,36,'#d8dfcb')
   }
-  const cover=doc.addPage([W*MM,H*MM]);header(cover,'Framing & pedestal setting-out plan')
-  const drawing=installerDrawing(model,W-28,H-108,3,false)
-  drawScene(cover,font,drawing,14,41)
-  const y=H-64
-  text(cover,bold,`Scale 1:${drawing.scale} at A3 - print at 100%`,14,y,3)
-  const bar=Math.min(1000,model.width),barWidth=bar/drawing.scale
-  rule(cover,14,y+6,14+barWidth,y+6,PLAN_COLOURS.ink,.5);rule(cover,14,y+4.5,14,y+7.5);rule(cover,14+barWidth,y+4.5,14+barWidth,y+7.5)
-  text(cover,font,dimensionText(bar)+' mm',14+barWidth+3,y+7,2.5)
-  const legendX=W>300?145:105
-  text(cover,font,'Green: joists / rim / noggins   Purple: bearers',legendX,y,2.5)
-  text(cover,font,'Circles: actual pedestal bases   Crosses: stock splices',legendX,y+5,2.5)
-  text(cover,font,`${model.pedestals.length} pedestals / Support dimensions c/c in mm; repeated intervals shown once`,legendX,y+10,2.3)
-  rule(cover,14,y+12,W-14,y+12,'#d8dfcb')
-  const left=14,right=W>300?W*.54:W*.53
-  for(const [i,line] of [`Board-driven frame / ${model.frame}`,`Area ${model.area.toFixed(2)} m² | Load ${model.load} kN/m² | Joist centres max ${model.joistCentres} mm`,`Finished deck ${model.finishedHeight} mm | Ground variation ±${model.variation} mm`].entries())text(cover,i===0?bold:font,line,left,y+19+i*5,W>300?2.8:2.4)
-  text(cover,bold,model.pedestal,right,y+19,2.8)
-  text(cover,font,`Required height ${dimensionText(model.height.min)}-${dimensionText(model.height.max)} mm | Bases ${model.pedestals.length}`,right,y+24,2.6)
-  text(cover,font,`Reference: ${model.reference} | All dimensions in mm`,right,y+29,2.6)
-  text(cover,bold,model.heightFits?'FOR SITE VERIFICATION':'PEDESTAL HEIGHT RANGE NEEDS REVIEW',14,H-17,2.6,model.heightFits?'#626c2c':'#9c4e31')
-  text(cover,font,'Verify dimensions on site. Supplier design of connections, perimeter framing and product compatibility is still required.',14,H-12,2.25)
+  const cover=doc.addPage([W*MM,H*MM])
+  const sheetBrand=await pdfBrand(doc,options.logo,{left:15,top:11,height:19})
+  const finishSheet=drawInstallerSheet(cover,font,bold,model,s,{brand:sheetBrand,date})
 
   await appendSupportPdfPage(doc,plan,s,{now,logo:options.logo,diagramColours:true})
   appendInstallationGuide(doc,font,bold,plan,s,header)
@@ -124,6 +95,7 @@ export async function exportInstallerPdf(plan:Plan,s:Settings,options:{now?:Date
     for(const page of await doc.copyPages(source,selection.pages.map(n=>n-1)))doc.addPage(page)
   }
   const count=doc.getPageCount()
-  for(const [i,page]of generatedPages.entries()){const w=page.getWidth()/MM,h=page.getHeight()/MM;text(page,font,`${model.reference} | BetterDeck® | Site verification required`,14,h-5,2.2,PLAN_COLOURS.muted);text(page,font,`${i+1} / ${count}`,w-29,h-5,2.2,PLAN_COLOURS.muted)}
+  finishSheet(count)
+  for(const [i,page]of generatedPages.entries()){if(i===0)continue;const w=page.getWidth()/MM,h=page.getHeight()/MM;text(page,font,`${model.reference} | BetterDeck® | Site verification required`,14,h-5,2.2,PLAN_COLOURS.muted);text(page,font,`${i+1} / ${count}`,w-29,h-5,2.2,PLAN_COLOURS.muted)}
   return doc.save()
 }

@@ -2,6 +2,7 @@ import test, { mock } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { PDFDocument, PDFArray, PDFRawStream } from 'pdf-lib'
+import { inflateSync } from 'node:zlib'
 import { DEFAULT_SETTINGS, planDeck } from '../src/planner.ts'
 import { installerReferenceSelection, loadInstallerReferenceAssets } from '../src/installerReferences.ts'
 import { installerDrawing, installerPlan } from '../src/installerPlan.ts'
@@ -56,6 +57,8 @@ test('PDF appends unchanged source pages and the correct illustration',async()=>
     const s={...DEFAULT_SETTINGS,frame},plan=planDeck(s),selected=installerReferenceSelection(s)
     const pdf=await PDFDocument.load(await exportInstallerPdf(plan,s,{references:{spanReport,illustration:illustration(selected.illustration!)}}))
     const offset=pdf.getPageCount()-selected.pages.length
+    const cover=streams(pdf,0).map(encoded=>inflateSync(Buffer.from(encoded,'base64')).toString('latin1')).join('')
+    assert.ok(cover.includes(Buffer.from(`Sheet 1 / ${pdf.getPageCount()}`).toString('hex').toUpperCase()),'The title block counts appended report pages')
     // Measured plan, coloured 3D view, concise guide and supplier illustration; no coordinate-table pages.
     assert.equal(offset,7)
     for(const [i,page] of selected.pages.entries())assert.deepEqual(streams(pdf,offset+i),streams(source,page-1))
